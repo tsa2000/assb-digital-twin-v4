@@ -1,13 +1,15 @@
 """
-ASSB Electro-Chemo-Mechanical Digital Twin v4.3 — Fully Interactive Plotly + Pure-NumPy Edition
+ASSB Electro-Chemo-Mechanical Digital Twin v4.3 — Dark-Theme Interactive Plotly + Pure-NumPy Edition
 Grounded in Taghikhani et al. (2025), J. Mech. Phys. Solids 198, 106060.
 Features:
-- Pure-NumPy exact 4-Channel 2D FNO + 5-Member ScalarDeepONet Ensemble (zero JAX/PyTorch)
-- Interactive Plotly 2D/3D microstructure maps (hover tooltips, zoom/pan, COMSOL colorscales)
-- Interactive Plotly Voltage–Capacity & Fracture curves with Split Conformal 95% CI
-- Interactive Plotly 2D Design-Space Contour Explorer (676 coupled points in ~10 ms)
+- Pure-NumPy exact 4-Channel 2D FNO + 5-Member Parametric DeepONet Ensemble (zero JAX/PyTorch)
+- Default Dark Theme with authentic COMSOL colorscales & interactive Plotly 2D/3D/1D Line-Cut views
+- Derived physical diagnostics: Interface vs. Bulk debonding, P99 stress & SCF, hotspot (x*, y*),
+  Li heterogeneity index, electrolyte ohmic drop, Specific Energy (Wh/kg), & CSV export
+- Safe Operating Window Optimizer (LPSC vs. LLZO) + Fair POD(24)+ARD-GPR Benchmark Audit
 """
 
+import io
 import json
 import pickle
 import time
@@ -20,13 +22,63 @@ import streamlit as st
 
 # ── Page Configuration ───────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="ASSB Digital Twin v4.3 | Interactive 4-Field Surrogate",
+    page_title="ASSB Digital Twin v4.3 | Electro-Chemo-Mechanical Surrogate",
     page_icon="🔋",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# ── Authentic COMSOL Colorscales (Taghikhani et al., JMPS 2025 Figs. 8–10, A.2) ─
+# ── Dark Scientific CSS ──────────────────────────────────────────────────────
+DARK_BG = "#0B0F19"
+CARD_BG = "#111827"
+GRID_COL = "#1F2937"
+TEXT_COL = "#E5E7EB"
+MUTED_COL = "#9CA3AF"
+ACCENT = "#38BDF8"
+
+st.markdown(
+    f"""
+    <style>
+    .stApp {{
+        background-color: {DARK_BG};
+        color: {TEXT_COL};
+    }}
+    section[data-testid="stSidebar"] {{
+        background-color: {CARD_BG};
+        border-right: 1px solid {GRID_COL};
+    }}
+    div[data-testid="stMetric"] {{
+        background-color: {CARD_BG};
+        border: 1px solid {GRID_COL};
+        border-radius: 10px;
+        padding: 12px 14px;
+    }}
+    .status-badge {{
+        display: inline-block;
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.84rem;
+        letter-spacing: 0.02em;
+        margin-right: 8px;
+    }}
+    .badge-safe {{ background: rgba(16, 185, 129, 0.16); color: #34D399; border: 1px solid #059669; }}
+    .badge-warn {{ background: rgba(245, 158, 11, 0.16); color: #FBBF24; border: 1px solid #D97706; }}
+    .badge-crit {{ background: rgba(239, 68, 68, 0.18);  color: #F87171; border: 1px solid #DC2626; }}
+    .badge-ood  {{ background: rgba(168, 85, 247, 0.18); color: #C084FC; border: 1px solid #9333EA; }}
+    .diag-box {{
+        background-color: {CARD_BG};
+        border: 1px solid {GRID_COL};
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-top: 8px;
+    }}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ── Authentic COMSOL Colorscales (Taghikhani et al., JMPS 2025) ──────────────
 COMSOL_RAINBOW_LIGHT = [
     [0.00, "#1d2f8f"],
     [0.20, "#2b7de9"],
@@ -66,6 +118,13 @@ ELECTROLYTE_INFO = {
     },
 }
 
+PAPER_PRESETS = {
+    "LPSC 0 MPa (Severe Debonding)": {"el": "LPSC (Li₆PS₅Cl — Sulfide)", "P": 0.0, "C": 0.20, "Gc": 0.50, "tau": 1.00},
+    "LPSC 20 MPa (Optimal Window)":  {"el": "LPSC (Li₆PS₅Cl — Sulfide)", "P": 20.0, "C": 0.20, "Gc": 1.00, "tau": 1.00},
+    "LLZO 10 MPa (Stiff Garnet)":    {"el": "LLZO (Garnet Oxide)",       "P": 10.0, "C": 0.20, "Gc": 1.00, "tau": 1.00},
+    "OOD 45 MPa (Stress Test)":      {"el": "LPSC (Li₆PS₅Cl — Sulfide)", "P": 45.0, "C": 0.25, "Gc": 0.50, "tau": 1.00},
+}
+
 
 # ── Pure-NumPy Exact Flax Inference Helpers ──────────────────────────────────
 def _silu(x: np.ndarray) -> np.ndarray:
@@ -88,12 +147,8 @@ def _spectral_conv2d(x: np.ndarray, layer: dict, modes1: int, modes2: int) -> np
     out_c = w1.shape[1]
     x_ft = np.fft.rfft2(x, axes=(1, 2))
     out_ft = np.zeros((B, H, W // 2 + 1, out_c), dtype=np.complex64)
-    out_ft[:, :modes1, :modes2, :] = np.einsum(
-        "bxyc,coxy->bxyo", x_ft[:, :modes1, :modes2, :], w1
-    )
-    out_ft[:, -modes1:, :modes2, :] = np.einsum(
-        "bxyc,coxy->bxyo", x_ft[:, -modes1:, :modes2, :], w2
-    )
+    out_ft[:, :modes1, :modes2, :] = np.einsum("bxyc,coxy->bxyo", x_ft[:, :modes1, :modes2, :], w1)
+    out_ft[:, -modes1:, :modes2, :] = np.einsum("bxyc,coxy->bxyo", x_ft[:, -modes1:, :modes2, :], w2)
     return np.fft.irfft2(out_ft, s=(H, W), axes=(1, 2)).astype(np.float32)
 
 
@@ -129,7 +184,7 @@ def predict_fno_4field(
     el_id: float,
     Gc_iface: float,
     tau: float,
-    n_mc: int = 12,
+    n_mc: int = 16,
     compute_uq: bool = False,
 ):
     NX, NY = fno_bundle["grid_shape"]
@@ -218,6 +273,148 @@ def predict_deeponet_curves(
     return _predict_deeponet_batch(don_bundle, X), taus
 
 
+# ── Derived Physics & Engineering Diagnostics (Zero Retraining) ──────────────
+def compute_spatial_diagnostics(
+    mu: np.ndarray, in_nmc_grid: np.ndarray, sdf_iface_grid: np.ndarray, C_rate: float
+) -> dict:
+    """Compute physical indicators directly from the 4 predicted fields on (NX, NY)."""
+    NX, NY = mu.shape[0], mu.shape[1]
+    vm = mu[..., 0]
+    xi = mu[..., 1]
+    xli = mu[..., 2]
+    phi = mu[..., 3]
+
+    nmc_mask = in_nmc_grid > 0.5
+    se_mask = ~nmc_mask
+    # Interface band: |sdf| <= 0.04 in L_ref=40 um units (~1.6 um band around NMC/SE boundary)
+    iface_mask = np.abs(sdf_iface_grid) <= 0.04
+    bulk_se_mask = se_mask & (~iface_mask)
+
+    vm_max = float(np.max(vm))
+    vm_p99 = float(np.percentile(vm, 99.0))
+    vm_mean = float(np.mean(vm))
+    scf = vm_p99 / max(vm_mean, 1e-6)
+
+    ix_max, iy_max = np.unravel_index(int(np.argmax(vm)), vm.shape)
+    x_star_um = float(ix_max / max(NX - 1, 1) * 40.0)
+    y_star_um = float(iy_max / max(NY - 1, 1) * 40.0)
+
+    iface_debond_pct = float(np.mean(xi[iface_mask] > 0.5) * 100.0) if np.any(iface_mask) else 0.0
+    bulk_se_crack_pct = float(np.mean(xi[bulk_se_mask] > 0.5) * 100.0) if np.any(bulk_se_mask) else 0.0
+    total_crack_pct = float(np.mean(xi > 0.5) * 100.0)
+
+    xli_nmc = xli[nmc_mask] if np.any(nmc_mask) else xli.ravel()
+    xli_mean = float(np.mean(xli_nmc))
+    xli_std = float(np.std(xli_nmc))
+    xli_delta = float(np.max(xli_nmc) - np.min(xli_nmc))
+
+    phi_se = phi[se_mask] if np.any(se_mask) else phi.ravel()
+    phi_drop_mV = float(np.max(phi_se) - np.min(phi_se))
+
+    # Effective areal electrolyte resistance proxy R_eff = Delta_Phi / j_app (Ohm*cm^2)
+    # Using Taghikhani Table 1: rho_NMC=4770 kg/m^3, 1C=275 mAh/g, cathode thickness=40 um, area frac=mean(nmc_mask)
+    nmc_frac = float(np.mean(nmc_mask))
+    j_1C_A_m2 = 275.0 * 4770.0 * (40e-6) * nmc_frac  # A/m^2 at 1C
+    j_app_A_m2 = max(C_rate * j_1C_A_m2, 1e-6)
+    r_eff_ohm_cm2 = (phi_drop_mV * 1e-3 / j_app_A_m2) * 1e4  # Ohm*m^2 -> Ohm*cm^2
+
+    return {
+        "vm_max": vm_max,
+        "vm_p99": vm_p99,
+        "vm_mean": vm_mean,
+        "scf": scf,
+        "x_star_um": x_star_um,
+        "y_star_um": y_star_um,
+        "iface_debond_pct": iface_debond_pct,
+        "bulk_se_crack_pct": bulk_se_crack_pct,
+        "total_crack_pct": total_crack_pct,
+        "xli_mean": xli_mean,
+        "xli_std": xli_std,
+        "xli_delta": xli_delta,
+        "phi_drop_mV": phi_drop_mV,
+        "r_eff_ohm_cm2": r_eff_ohm_cm2,
+    }
+
+
+def compute_electrochem_diagnostics(mu_c: np.ndarray, ci_c: np.ndarray, taus: np.ndarray) -> dict:
+    """Compute charging specific energy (Wh/kg_NMC), average voltage, and CSV table."""
+    V = mu_c[:, 0]
+    crack = mu_c[:, 1]
+    cap = mu_c[:, 2]
+    # Enforce monotonic capacity order for trapezoidal integration (mAh/g == Ah/kg)
+    cap_mono = np.maximum.accumulate(np.maximum(cap, 0.0))
+    energy_wh_kg = float(np.trapezoid(V, cap_mono)) if hasattr(np, "trapezoid") else float(np.trapz(V, cap_mono))
+    v_avg = energy_wh_kg / max(float(cap_mono[-1]), 1e-6)
+
+    buf = io.StringIO()
+    buf.write("tau,V_cell_V,V_ci95_V,crack_pct,crack_ci95_pct,cap_mAhg,cap_ci95_mAhg\n")
+    for k in range(len(taus)):
+        buf.write(
+            f"{taus[k]:.4f},{V[k]:.5f},{ci_c[k,0]:.5f},{crack[k]:.5f},{ci_c[k,1]:.5f},{cap[k]:.3f},{ci_c[k,2]:.3f}\n"
+        )
+
+    return {
+        "energy_wh_kg": energy_wh_kg,
+        "v_avg": v_avg,
+        "v_end": float(V[-1]),
+        "v_ci_end": float(ci_c[-1, 0]),
+        "crack_end": float(crack[-1]),
+        "crack_ci_end": float(ci_c[-1, 1]),
+        "cap_end": float(cap[-1]),
+        "cap_ci_end": float(ci_c[-1, 2]),
+        "csv_text": buf.getvalue(),
+    }
+
+
+def run_safe_window_optimizer(
+    don_bundle: dict, C_rate: float, Gc_iface: float, max_crack_pct: float
+) -> dict:
+    """Fast 81-point pressure sweep for BOTH LPSC and LLZO to find P_min and optimal P*."""
+    P_grid = np.linspace(0.0, 40.0, 81, dtype=np.float32)
+    results = {}
+    for el_name, el_id in (("LPSC", 0.0), ("LLZO", 1.0)):
+        X = np.column_stack(
+            [
+                P_grid / 45.0,
+                np.full_like(P_grid, C_rate / 0.50),
+                np.full_like(P_grid, el_id),
+                np.full_like(P_grid, Gc_iface / 2.0),
+                np.ones_like(P_grid),
+            ]
+        ).astype(np.float32)
+        mu, ci = _predict_deeponet_batch(don_bundle, X)
+        safe_mask = mu[:, 1] <= max_crack_pct
+        if np.any(safe_mask):
+            safe_idx = np.where(safe_mask)[0]
+            i_min = int(safe_idx[0])
+            i_best = int(safe_idx[np.argmax(mu[safe_idx, 2])])
+            results[el_name] = {
+                "feasible": True,
+                "P_min": float(P_grid[i_min]),
+                "P_opt": float(P_grid[i_best]),
+                "cap_opt": float(mu[i_best, 2]),
+                "crack_opt": float(mu[i_best, 1]),
+                "V_opt": float(mu[i_best, 0]),
+                "safe_frac_pct": float(np.mean(safe_mask) * 100.0),
+                "P_grid": P_grid,
+                "mu": mu,
+            }
+        else:
+            i_low = int(np.argmin(mu[:, 1]))
+            results[el_name] = {
+                "feasible": False,
+                "P_min": None,
+                "P_opt": float(P_grid[i_low]),
+                "cap_opt": float(mu[i_low, 2]),
+                "crack_opt": float(mu[i_low, 1]),
+                "V_opt": float(mu[i_low, 0]),
+                "safe_frac_pct": 0.0,
+                "P_grid": P_grid,
+                "mu": mu,
+            }
+    return results
+
+
 # ── Artifact Loader ──────────────────────────────────────────────────────────
 @st.cache_resource(show_spinner="Loading v4.3 surrogate weights...")
 def load_bundles():
@@ -245,10 +442,21 @@ def load_bundles():
     return fno_b, don_b, summary
 
 
-# ── Interactive Plotly Builders ──────────────────────────────────────────────
-def _particle_outline_traces(particles: list, color: str = "rgba(255,255,255,0.8)"):
-    """Build single combined scatter trace for all 12 NMC811 particle circles (fast vector rendering)."""
-    th = np.linspace(0.0, 2.0 * np.pi, 48)
+# ── Interactive Dark Plotly Builders ─────────────────────────────────────────
+def _dark_layout(fig: go.Figure, **kwargs):
+    base = dict(
+        template="plotly_dark",
+        paper_bgcolor=DARK_BG,
+        plot_bgcolor=CARD_BG,
+        font=dict(color=TEXT_COL, size=12),
+    )
+    base.update(kwargs)
+    fig.update_layout(**base)
+    return fig
+
+
+def _particle_outline_traces(particles: list, color: str = "rgba(255,255,255,0.75)", width: float = 1.15):
+    th = np.linspace(0, 2 * np.pi, 48)
     xs, ys = [], []
     for p in particles:
         xs.extend((p["cx"] * 40.0 + p["R"] * 40.0 * np.cos(th)).tolist() + [None])
@@ -257,7 +465,7 @@ def _particle_outline_traces(particles: list, color: str = "rgba(255,255,255,0.8
         x=xs,
         y=ys,
         mode="lines",
-        line=dict(color=color, width=1.2),
+        line=dict(color=color, width=width),
         hoverinfo="skip",
         showlegend=False,
     )
@@ -268,31 +476,42 @@ def build_interactive_4field_figure(
     particles: list,
     theme: str,
     ci95: np.ndarray | None = None,
-    title_suffix: str = "",
+    hotspot_xy: tuple[float, float] | None = None,
+    linecut_y_um: float | None = None,
 ):
-    NX, NY = mu.shape[:2]
-    x_um = np.linspace(-10.0, 40.0, NX)
+    NX, NY = mu.shape[0], mu.shape[1]
+    x_um = np.linspace(0.0, 40.0, NX)
     y_um = np.linspace(0.0, 40.0, NY)
 
+    if theme == "COMSOL Rainbow":
+        cscales = [COMSOL_STRESS_WAVE, "Hot", COMSOL_RAINBOW_LIGHT, "RdBu_r"]
+        edge_cols = [
+            "rgba(255,255,255,0.70)",
+            "rgba(56,189,248,0.65)",
+            "rgba(255,255,255,0.65)",
+            "rgba(255,255,255,0.65)",
+        ]
+    else:
+        cscales = ["Inferno", "Magma", "Viridis", "RdBu_r"]
+        edge_cols = [
+            "rgba(255,255,255,0.65)",
+            "rgba(56,189,248,0.60)",
+            "rgba(255,255,255,0.65)",
+            "rgba(255,255,255,0.65)",
+        ]
+
     titles = [
-        "von Mises Stress σ_vm (MPa)",
-        "AT-1 Phase-Field Damage ξ (-)",
-        "Li Intercalation x_Li (-)",
-        "Electrolyte Potential Φ_el (mV)",
+        "1. Von Mises Stress σ_vM (MPa)",
+        "2. Phase-Field Fracture ξ (0=intact, 1=crack)",
+        "3. Li Intercalation Fraction x_Li (—)",
+        "4. Electrolyte Potential Φ_el (mV)",
     ]
     units = ["MPa", "", "", "mV"]
-    if theme == "COMSOL Style (Taghikhani 2025)":
-        cscales = [COMSOL_STRESS_WAVE, COMSOL_RAINBOW_LIGHT, COMSOL_RAINBOW_LIGHT, "RdBu_r"]
-        edge_cols = ["rgba(15,23,42,0.75)", "rgba(255,255,255,0.85)", "rgba(15,23,42,0.75)", "rgba(15,23,42,0.75)"]
-    else:
-        cscales = ["Turbo", "Inferno", "Viridis", "RdBu_r"]
-        edge_cols = ["rgba(255,255,255,0.85)"] * 3 + ["rgba(15,23,42,0.75)"]
-
-    bounds = [
-        (0.0, max(120.0, float(np.percentile(mu[..., 0], 99.5)))),
+    zranges = [
+        (0.0, max(float(np.percentile(mu[..., 0], 99.5)), 80.0)),
         (0.0, 1.0),
-        (0.25, 0.98),
-        (0.0, max(1.0, float(np.percentile(mu[..., 3], 99.5)))),
+        (0.25, 1.00),
+        (min(float(np.percentile(mu[..., 3], 1)), -1.0), max(float(np.percentile(mu[..., 3], 99)), 1.0)),
     ]
 
     fig = make_subplots(
@@ -303,83 +522,164 @@ def build_interactive_4field_figure(
         vertical_spacing=0.13,
     )
 
-    cb_positions = [(0.455, 0.78), (1.015, 0.78), (0.455, 0.22), (1.015, 0.22)]
+    cb_pos = [
+        dict(x=0.455, y=0.77, len=0.40),
+        dict(x=1.015, y=0.77, len=0.40),
+        dict(x=0.455, y=0.21, len=0.40),
+        dict(x=1.015, y=0.21, len=0.40),
+    ]
+
     for c in range(4):
-        r, col = (1, 1) if c == 0 else (1, 2) if c == 1 else (2, 1) if c == 2 else (2, 2)
-        z = mu[..., c].T
-        vmin, vmax = bounds[c]
+        r, col = (c // 2) + 1, (c % 2) + 1
+        z_mat = mu[..., c].T
         if ci95 is not None:
-            cd = ci95[..., c].T
+            custom = ci95[..., c].T
             htemp = (
-                f"x = %{{x:.1f}} μm, y = %{{y:.1f}} μm<br>"
-                f"<b>{titles[c]}</b>: %{{z:.3f}} {units[c]}<br>"
-                f"95% CI Half-Width: ±%{{customdata:.3f}} {units[c]}<extra></extra>"
+                "x = %{x:.2f} μm<br>y = %{y:.2f} μm<br>"
+                f"<b>Value = %{{z:.3f}} {units[c]}</b><br>"
+                f"±95% CI = ±%{{customdata:.3f}} {units[c]}<extra></extra>"
             )
         else:
-            cd = None
+            custom = None
             htemp = (
-                f"x = %{{x:.1f}} μm, y = %{{y:.1f}} μm<br>"
-                f"<b>{titles[c]}</b>: %{{z:.3f}} {units[c]}<extra></extra>"
+                "x = %{x:.2f} μm<br>y = %{y:.2f} μm<br>"
+                f"<b>Value = %{{z:.3f}} {units[c]}</b><extra></extra>"
             )
 
         fig.add_trace(
             go.Heatmap(
                 x=x_um,
                 y=y_um,
-                z=z,
-                customdata=cd,
-                zsmooth="best",
+                z=z_mat,
+                customdata=custom,
                 colorscale=cscales[c],
-                zmin=vmin,
-                zmax=vmax,
+                zmin=zranges[c][0],
+                zmax=zranges[c][1],
                 hovertemplate=htemp,
                 colorbar=dict(
-                    x=cb_positions[c][0],
-                    y=cb_positions[c][1],
-                    len=0.40,
-                    thickness=14,
-                    title=dict(text=units[c], side="top", font=dict(size=10)),
+                    x=cb_pos[c]["x"],
+                    y=cb_pos[c]["y"],
+                    len=cb_pos[c]["len"],
+                    thickness=12,
+                    tickfont=dict(size=10, color=TEXT_COL),
+                    outlinecolor=GRID_COL,
                 ),
             ),
             row=r,
             col=col,
         )
         fig.add_trace(_particle_outline_traces(particles, color=edge_cols[c]), row=r, col=col)
-        # Separator/cathode interface line x = 0 um
+
+        if linecut_y_um is not None:
+            fig.add_trace(
+                go.Scatter(
+                    x=[0.0, 40.0],
+                    y=[linecut_y_um, linecut_y_um],
+                    mode="lines",
+                    line=dict(color="rgba(56,189,248,0.85)", width=1.4, dash="dash"),
+                    hoverinfo="skip",
+                    showlegend=False,
+                ),
+                row=r,
+                col=col,
+            )
+
+        if c == 0 and hotspot_xy is not None:
+            fig.add_trace(
+                go.Scatter(
+                    x=[hotspot_xy[0]],
+                    y=[hotspot_xy[1]],
+                    mode="markers",
+                    marker=dict(symbol="star", size=13, color="#FDE047", line=dict(color="#111827", width=1.4)),
+                    name="Peak Stress Hotspot",
+                    hovertemplate=f"<b>Peak Stress Hotspot</b><br>x* = {hotspot_xy[0]:.2f} μm, y* = {hotspot_xy[1]:.2f} μm<extra></extra>",
+                    showlegend=False,
+                ),
+                row=r,
+                col=col,
+            )
+
+        fig.update_xaxes(title_text="x (μm)" if r == 2 else "", range=[0, 40], gridcolor=GRID_COL, row=r, col=col)
+        fig.update_yaxes(
+            title_text="y (μm)" if col == 1 else "",
+            range=[0, 40],
+            scaleanchor=f"x{'' if c == 0 else c + 1}",
+            scaleratio=1,
+            gridcolor=GRID_COL,
+            row=r,
+            col=col,
+        )
+
+    _dark_layout(fig, height=740, margin=dict(l=46, r=52, t=42, b=42))
+    return fig
+
+
+def build_interactive_linecut(mu: np.ndarray, y_um_sel: float, in_nmc_grid: np.ndarray):
+    """Interactive 1D COMSOL Line-Cut Profiler at y = y_um_sel across x in [0, 40 um]."""
+    NX, NY = mu.shape[0], mu.shape[1]
+    x_um = np.linspace(0.0, 40.0, NX)
+    iy = int(np.clip(round(y_um_sel / 40.0 * (NY - 1)), 0, NY - 1))
+    nmc_1d = in_nmc_grid[:, iy] > 0.5
+
+    titles = [
+        f"Von Mises σ_vM (MPa) at y = {y_um_sel:.1f} μm",
+        f"Phase-Field ξ at y = {y_um_sel:.1f} μm",
+        f"Li Fraction x_Li at y = {y_um_sel:.1f} μm",
+        f"Electrolyte Φ_el (mV) at y = {y_um_sel:.1f} μm",
+    ]
+    colors = ["#F97316", "#EF4444", "#38BDF8", "#A78BFA"]
+
+    fig = make_subplots(rows=2, cols=2, subplot_titles=titles, horizontal_spacing=0.09, vertical_spacing=0.18)
+
+    # Identify contiguous NMC particle intervals along the cut
+    intervals = []
+    in_seg, start_i = False, 0
+    for i, val in enumerate(nmc_1d):
+        if val and not in_seg:
+            in_seg, start_i = True, i
+        elif not val and in_seg:
+            in_seg = False
+            intervals.append((float(x_um[start_i]), float(x_um[i - 1])))
+    if in_seg:
+        intervals.append((float(x_um[start_i]), float(x_um[-1])))
+
+    for c in range(4):
+        r, col = (c // 2) + 1, (c % 2) + 1
+        y_vals = mu[:, iy, c]
+        for x0, x1 in intervals:
+            fig.add_vrect(
+                x0=x0, x1=x1, fillcolor="rgba(56, 189, 248, 0.10)", line_width=0, row=r, col=col
+            )
         fig.add_trace(
             go.Scatter(
-                x=[0.0, 0.0],
-                y=[0.0, 40.0],
+                x=x_um,
+                y=y_vals,
                 mode="lines",
-                line=dict(color="rgba(255,255,255,0.85)", width=1.2, dash="dash"),
-                hoverinfo="skip",
+                line=dict(color=colors[c], width=2.4),
                 showlegend=False,
+                hovertemplate="x = %{x:.2f} μm<br><b>%{y:.3f}</b><extra></extra>",
             ),
             row=r,
             col=col,
         )
-        fig.update_xaxes(title_text="x (μm)  [Sep: −10..0 | Cathode: 0..40]", range=[-10, 40], row=r, col=col)
-        fig.update_yaxes(title_text="y (μm)", range=[0, 40], scaleanchor=f"x{'' if c == 0 else c + 1}", scaleratio=1, row=r, col=col)
+        fig.update_xaxes(title_text="x (μm)" if r == 2 else "", range=[0, 40], gridcolor=GRID_COL, row=r, col=col)
+        fig.update_yaxes(gridcolor=GRID_COL, row=r, col=col)
 
-    fig.update_layout(
-        title=dict(text=f"Interactive 4-Field Microstructure — {title_suffix}", x=0.5, font=dict(size=15)),
-        height=760,
-        margin=dict(l=55, r=60, t=70, b=50),
-        hovermode="closest",
-    )
+    _dark_layout(fig, height=460, margin=dict(l=46, r=24, t=42, b=36))
     return fig
 
 
 def build_interactive_3d_surface(mu: np.ndarray, field_idx: int, theme: str):
-    titles = ["von Mises Stress (MPa)", "AT-1 Damage ξ (-)", "Li Intercalation x_Li (-)", "Electrolyte Potential Φ_el (mV)"]
-    cscales = (
-        [COMSOL_STRESS_WAVE, COMSOL_RAINBOW_LIGHT, COMSOL_RAINBOW_LIGHT, "RdBu_r"]
-        if theme == "COMSOL Style (Taghikhani 2025)"
-        else ["Turbo", "Inferno", "Viridis", "RdBu_r"]
-    )
-    NX, NY = mu.shape[:2]
-    x_um = np.linspace(-10.0, 40.0, NX)
+    NX, NY = mu.shape[0], mu.shape[1]
+    x_um = np.linspace(0.0, 40.0, NX)
     y_um = np.linspace(0.0, 40.0, NY)
+    names = ["Von Mises Stress (MPa)", "Phase-Field Fracture ξ", "Li Fraction x_Li", "Electrolyte Potential Φ_el (mV)"]
+    cscales = (
+        [COMSOL_STRESS_WAVE, "Hot", COMSOL_RAINBOW_LIGHT, "RdBu_r"]
+        if theme == "COMSOL Rainbow"
+        else ["Inferno", "Magma", "Viridis", "RdBu_r"]
+    )
+
     fig = go.Figure(
         data=[
             go.Surface(
@@ -387,21 +687,22 @@ def build_interactive_3d_surface(mu: np.ndarray, field_idx: int, theme: str):
                 y=y_um,
                 z=mu[..., field_idx].T,
                 colorscale=cscales[field_idx],
-                colorbar=dict(title=titles[field_idx], thickness=16),
-                hovertemplate="x=%{x:.1f} μm<br>y=%{y:.1f} μm<br>val=%{z:.3f}<extra></extra>",
+                contours=dict(z=dict(show=True, usecolormap=True, highlightcolor="#38BDF8", project_z=True)),
+                hovertemplate="x=%{x:.1f} μm<br>y=%{y:.1f} μm<br><b>z=%{z:.3f}</b><extra></extra>",
             )
         ]
     )
-    fig.update_layout(
-        title=f"Interactive 3D Surface — {titles[field_idx]} (Drag to Rotate / Scroll to Zoom)",
+    _dark_layout(
+        fig,
+        title=dict(text=f"Interactive 3D Surface — {names[field_idx]} (Drag to Rotate, Scroll to Zoom)", font=dict(size=14)),
         scene=dict(
-            xaxis_title="x (μm)",
-            yaxis_title="y (μm)",
-            zaxis_title=titles[field_idx],
-            aspectratio=dict(x=1.25, y=1.0, z=0.55),
+            xaxis=dict(title="x (μm)", backgroundcolor=CARD_BG, gridcolor=GRID_COL),
+            yaxis=dict(title="y (μm)", backgroundcolor=CARD_BG, gridcolor=GRID_COL),
+            zaxis=dict(title=names[field_idx], backgroundcolor=CARD_BG, gridcolor=GRID_COL),
+            camera=dict(eye=dict(x=1.45, y=-1.55, z=1.1)),
         ),
-        height=560,
-        margin=dict(l=10, r=10, t=50, b=10),
+        height=540,
+        margin=dict(l=0, r=0, t=45, b=0),
     )
     return fig
 
@@ -409,126 +710,92 @@ def build_interactive_3d_surface(mu: np.ndarray, field_idx: int, theme: str):
 def build_interactive_charge_curves(
     don_bundle, P_mpa, C_rate, el_id, el_short, Gc_iface, compare_el: bool, sweep_gc: bool
 ):
+    (mu_c, ci_c), taus = predict_deeponet_curves(don_bundle, P_mpa, C_rate, el_id, Gc_iface, n_pts=40)
+
     fig = make_subplots(
         rows=1,
-        cols=2,
-        subplot_titles=(
-            "Charge Voltage–Capacity Curve (±95% Conformal CI)",
-            "Interfacial & Cathode Fracture Evolution (±95% CI)",
-        ),
-        horizontal_spacing=0.09,
+        cols=3,
+        subplot_titles=[
+            "Cell Voltage vs. Capacity (V–Cap)",
+            "Interfacial Fracture Evolution (ξ > 0.5)",
+            "Specific Capacity vs. Charge Progress τ",
+        ],
+        horizontal_spacing=0.075,
     )
 
-    def add_curve(P, C, e_id, gc, name, hex_col, fill_rgba, dash="solid"):
-        (mu, ci), _ = predict_deeponet_curves(don_bundle, P, C, e_id, gc, n_pts=40)
-        cap = mu[:, 2]
-        V, V_ci = mu[:, 0], ci[:, 0]
-        cr, cr_ci = mu[:, 1], ci[:, 1]
-
-        # Voltage CI band
+    def add_curve(x_arr, y_arr, ci_arr, name, color, col_idx, dash="solid", show_band=True, legend_show=True):
+        if show_band and ci_arr is not None:
+            y_hi = y_arr + ci_arr
+            y_lo = np.maximum(0.0, y_arr - ci_arr) if col_idx >= 2 else (y_arr - ci_arr)
+            rgba = color.replace("rgb", "rgba").replace(")", ", 0.18)")
+            fig.add_trace(
+                go.Scatter(
+                    x=np.concatenate([x_arr, x_arr[::-1]]),
+                    y=np.concatenate([y_hi, y_lo[::-1]]),
+                    fill="toself",
+                    fillcolor=rgba,
+                    line=dict(color="rgba(0,0,0,0)"),
+                    hoverinfo="skip",
+                    showlegend=False,
+                ),
+                row=1,
+                col=col_idx,
+            )
         fig.add_trace(
             go.Scatter(
-                x=np.concatenate([cap, cap[::-1]]),
-                y=np.concatenate([V + V_ci, (V - V_ci)[::-1]]),
-                fill="toself",
-                fillcolor=fill_rgba,
-                line=dict(color="rgba(0,0,0,0)"),
-                hoverinfo="skip",
-                showlegend=False,
-                legendgroup=name,
-            ),
-            row=1,
-            col=1,
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=cap,
-                y=V,
-                customdata=V_ci * 1e3,
+                x=x_arr,
+                y=y_arr,
                 mode="lines",
                 name=name,
-                legendgroup=name,
-                line=dict(color=hex_col, width=2.8, dash=dash),
-                hovertemplate=f"<b>{name}</b><br>Cap: %{{x:.1f}} mAh/g<br>Voltage: %{{y:.4f}} V (±%{{customdata:.1f}} mV)<extra></extra>",
+                line=dict(color=color, width=2.7, dash=dash),
+                showlegend=legend_show,
+                hovertemplate=f"<b>{name}</b><br>x=%{{x:.2f}}<br>y=%{{y:.3f}}<extra></extra>",
             ),
             row=1,
-            col=1,
+            col=col_idx,
         )
 
-        # Fracture CI band
-        fig.add_trace(
-            go.Scatter(
-                x=np.concatenate([cap, cap[::-1]]),
-                y=np.concatenate([cr + cr_ci, np.maximum(0.0, cr - cr_ci)[::-1]]),
-                fill="toself",
-                fillcolor=fill_rgba,
-                line=dict(color="rgba(0,0,0,0)"),
-                hoverinfo="skip",
-                showlegend=False,
-                legendgroup=name,
-            ),
-            row=1,
-            col=2,
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=cap,
-                y=cr,
-                customdata=cr_ci,
-                mode="lines",
-                name=name,
-                legendgroup=name,
-                showlegend=False,
-                line=dict(color=hex_col, width=2.8, dash=dash),
-                hovertemplate=f"<b>{name}</b><br>Cap: %{{x:.1f}} mAh/g<br>Damaged Area: %{{y:.2f}}% (±%{{customdata:.2f}}%)<extra></extra>",
-            ),
-            row=1,
-            col=2,
-        )
-        return mu, ci
-
-    mu_main, ci_main = add_curve(
-        P_mpa, C_rate, el_id, Gc_iface,
-        f"{el_short} (P={P_mpa:.1f} MPa, {C_rate:.2f}C, Gc={Gc_iface:.2f})",
-        "#2563eb", "rgba(37,99,235,0.16)",
-    )
+    add_curve(mu_c[:, 2], mu_c[:, 0], ci_c[:, 0], f"{el_short} (Gc={Gc_iface:.2f})", "rgb(56, 189, 248)", 1)
+    add_curve(taus, mu_c[:, 1], ci_c[:, 1], f"{el_short} (Gc={Gc_iface:.2f})", "rgb(248, 113, 113)", 2, legend_show=False)
+    add_curve(taus, mu_c[:, 2], ci_c[:, 2], f"{el_short} (Gc={Gc_iface:.2f})", "rgb(52, 211, 153)", 3, legend_show=False)
 
     if compare_el:
         other_id = 1.0 - el_id
-        other_name = "LLZO" if el_id == 0.0 else "LPSC"
-        add_curve(
-            P_mpa, C_rate, other_id, Gc_iface,
-            f"{other_name} (same P, C, Gc)",
-            "#dc2626", "rgba(220,38,38,0.14)", dash="dash",
-        )
+        other_short = "LLZO" if el_short == "LPSC" else "LPSC"
+        (mu_o, ci_o), _ = predict_deeponet_curves(don_bundle, P_mpa, C_rate, other_id, Gc_iface, n_pts=40)
+        add_curve(mu_o[:, 2], mu_o[:, 0], ci_o[:, 0], f"{other_short} (same P, C, Gc)", "rgb(192, 132, 252)", 1, dash="dash")
+        add_curve(taus, mu_o[:, 1], ci_o[:, 1], f"{other_short}", "rgb(192, 132, 252)", 2, dash="dash", legend_show=False)
+        add_curve(taus, mu_o[:, 2], ci_o[:, 2], f"{other_short}", "rgb(192, 132, 252)", 3, dash="dash", legend_show=False)
 
     if sweep_gc:
-        for gc_v, col, rgba in [
-            (0.25, "#d97706", "rgba(217,119,6,0.10)"),
-            (1.00, "#64748b", "rgba(100,116,139,0.10)"),
-            (2.00, "#059669", "rgba(5,150,105,0.10)"),
-        ]:
-            if abs(gc_v - Gc_iface) > 0.08:
-                add_curve(P_mpa, C_rate, el_id, gc_v, f"{el_short} Gc={gc_v:.2f} J/m²", col, rgba, dash="dot")
+        for gc_val, col_rgb in [(0.35, "rgb(251, 191, 36)"), (1.75, "rgb(148, 163, 184)")]:
+            (mu_g, _), _ = predict_deeponet_curves(don_bundle, P_mpa, C_rate, el_id, gc_val, n_pts=40)
+            add_curve(mu_g[:, 2], mu_g[:, 0], None, f"Gc = {gc_val:.2f} J/m²", col_rgb, 1, dash="dot", show_band=False)
+            add_curve(taus, mu_g[:, 1], None, f"Gc = {gc_val:.2f}", col_rgb, 2, dash="dot", show_band=False, legend_show=False)
+            add_curve(taus, mu_g[:, 2], None, f"Gc = {gc_val:.2f}", col_rgb, 3, dash="dot", show_band=False, legend_show=False)
 
-    fig.add_hline(y=4.20, line_dash="dot", line_color="#64748b", annotation_text="Cutoff 4.20 V", row=1, col=1)
-    fig.update_xaxes(title_text="Specific Capacity (mAh/g)", row=1, col=1)
-    fig.update_yaxes(title_text="Cell Voltage vs. Li⁺/Li (V)", row=1, col=1)
-    fig.update_xaxes(title_text="Specific Capacity (mAh/g)", row=1, col=2)
-    fig.update_yaxes(title_text="Damaged Area Fraction (%)", row=1, col=2)
-    fig.update_layout(
-        height=470,
-        hovermode="closest",
-        legend=dict(orientation="h", yanchor="bottom", y=-0.26, xanchor="center", x=0.5),
-        margin=dict(l=50, r=30, t=55, b=80),
+    fig.add_hline(y=4.20, line_dash="dash", line_color="#9CA3AF", opacity=0.7, row=1, col=1)
+    fig.update_xaxes(title_text="Specific Capacity (mAh/g)", gridcolor=GRID_COL, row=1, col=1)
+    fig.update_xaxes(title_text="Normalized Charge τ", gridcolor=GRID_COL, row=1, col=2)
+    fig.update_xaxes(title_text="Normalized Charge τ", gridcolor=GRID_COL, row=1, col=3)
+    fig.update_yaxes(title_text="Cell Voltage V (V)", gridcolor=GRID_COL, row=1, col=1)
+    fig.update_yaxes(title_text="Cracked Area (%)", gridcolor=GRID_COL, row=1, col=2)
+    fig.update_yaxes(title_text="Capacity (mAh/g)", gridcolor=GRID_COL, row=1, col=3)
+
+    _dark_layout(
+        fig,
+        height=430,
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.08, xanchor="center", x=0.5),
+        margin=dict(l=46, r=24, t=72, b=42),
     )
-    return fig, mu_main, ci_main
+    return fig, mu_c, ci_c, taus
 
 
 def build_interactive_design_map(don_bundle, C_rate, el_id, el_short, cur_P, cur_Gc, theme):
-    Ps = np.linspace(0.0, 45.0, 26, dtype=np.float32)
+    Ps = np.linspace(0.0, 40.0, 26, dtype=np.float32)
     Gcs = np.linspace(0.25, 2.00, 26, dtype=np.float32)
-    PP, GG = np.meshgrid(Ps, Gcs, indexing="ij")
+    PP, GG = np.meshgrid(Ps, Gcs)
     X_grid = np.column_stack(
         [
             PP.ravel() / 45.0,
@@ -538,88 +805,135 @@ def build_interactive_design_map(don_bundle, C_rate, el_id, el_short, cur_P, cur
             np.ones(PP.size),
         ]
     ).astype(np.float32)
-    mu, _ = _predict_deeponet_batch(don_bundle, X_grid)
-    cap_map = mu[:, 2].reshape(PP.shape).T
-    cr_map = mu[:, 1].reshape(PP.shape).T
 
-    cm_cr = COMSOL_RAINBOW_LIGHT if theme == "COMSOL Style (Taghikhani 2025)" else "Inferno"
+    t0 = time.perf_counter()
+    mu_g, _ = _predict_deeponet_batch(don_bundle, X_grid)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    crack_map = mu_g[:, 1].reshape(PP.shape)
+    cap_map = mu_g[:, 2].reshape(PP.shape)
 
     fig = make_subplots(
         rows=1,
         cols=2,
-        subplot_titles=(
-            f"{el_short} @ {C_rate:.2f}C — End-of-Charge Capacity (mAh/g)",
-            f"{el_short} @ {C_rate:.2f}C — Final Damaged Area (%)",
-        ),
-        horizontal_spacing=0.12,
+        subplot_titles=[
+            f"End-of-Charge Fracture (%) — {el_short} @ {C_rate:.2f}C",
+            f"End-of-Charge Capacity (mAh/g) — {el_short} @ {C_rate:.2f}C",
+        ],
+        horizontal_spacing=0.13,
     )
+
+    c1 = "Hot_r" if theme == "COMSOL Rainbow" else "Magma_r"
+    c2 = COMSOL_RAINBOW_LIGHT if theme == "COMSOL Rainbow" else "Viridis"
 
     fig.add_trace(
         go.Contour(
-            x=Ps,
-            y=Gcs,
-            z=cap_map,
-            colorscale="Viridis",
-            contours=dict(coloring="heatmap", showlabels=True, labelfont=dict(size=10, color="white")),
-            colorbar=dict(x=0.455, thickness=14, title="mAh/g"),
-            hovertemplate="P = %{x:.1f} MPa<br>Gc = %{y:.2f} J/m²<br><b>Capacity</b>: %{z:.1f} mAh/g<extra></extra>",
+            x=Ps, y=Gcs, z=crack_map, colorscale=c1, contours=dict(showlabels=True, labelfont=dict(size=10, color="white")),
+            colorbar=dict(x=0.45, thickness=12, title="Crack %"),
+            hovertemplate="P = %{x:.1f} MPa<br>Gc = %{y:.2f} J/m²<br><b>Crack = %{z:.2f}%</b><extra></extra>",
         ),
-        row=1,
-        col=1,
+        row=1, col=1,
     )
     fig.add_trace(
         go.Contour(
-            x=Ps,
-            y=Gcs,
-            z=cr_map,
-            colorscale=cm_cr,
-            contours=dict(coloring="heatmap", showlabels=True, labelfont=dict(size=10, color="white")),
-            colorbar=dict(x=1.015, thickness=14, title="%"),
-            hovertemplate="P = %{x:.1f} MPa<br>Gc = %{y:.2f} J/m²<br><b>Damaged Area</b>: %{z:.2f}%<extra></extra>",
+            x=Ps, y=Gcs, z=cap_map, colorscale=c2, contours=dict(showlabels=True, labelfont=dict(size=10, color="white")),
+            colorbar=dict(x=1.01, thickness=12, title="mAh/g"),
+            hovertemplate="P = %{x:.1f} MPa<br>Gc = %{y:.2f} J/m²<br><b>Cap = %{z:.1f} mAh/g</b><extra></extra>",
         ),
-        row=1,
-        col=2,
+        row=1, col=2,
     )
 
-    for col in (1, 2):
-        fig.add_vline(x=40.0, line_dash="dash", line_color="white", line_width=1.4, row=1, col=col)
+    for col_idx in (1, 2):
         fig.add_trace(
             go.Scatter(
-                x=[cur_P],
-                y=[cur_Gc],
-                mode="markers",
-                marker=dict(size=12, color="#ef4444" if col == 1 else "#22c55e", line=dict(color="white", width=2)),
-                name="Current Design",
-                showlegend=(col == 1),
-                hovertemplate=f"<b>Current Design</b><br>P={cur_P:.1f} MPa, Gc={cur_Gc:.2f} J/m²<extra></extra>",
+                x=[min(cur_P, 40.0)], y=[cur_Gc], mode="markers",
+                marker=dict(symbol="star", size=15, color="#38BDF8", line=dict(color="#0B0F19", width=1.6)),
+                name="Current Design", showlegend=(col_idx == 1),
+                hovertemplate=f"<b>Current Point</b><br>P = {cur_P:.1f} MPa<br>Gc = {cur_Gc:.2f} J/m²<extra></extra>",
             ),
-            row=1,
-            col=col,
+            row=1, col=col_idx,
         )
-        fig.update_xaxes(title_text="External Stack Pressure P (MPa)", row=1, col=col)
-        fig.update_yaxes(title_text="Interfacial Toughness Gc (J/m²)", row=1, col=col)
+        fig.update_xaxes(title_text="Stack Pressure P (MPa)", gridcolor=GRID_COL, row=1, col=col_idx)
+        fig.update_yaxes(title_text="Interfacial Toughness Gc (J/m²)" if col_idx == 1 else "", gridcolor=GRID_COL, row=1, col=col_idx)
 
-    fig.update_layout(height=490, margin=dict(l=50, r=55, t=55, b=55))
-    return fig
+    _dark_layout(
+        fig,
+        height=470,
+        margin=dict(l=46, r=46, t=46, b=42),
+        legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="right", x=1.0),
+    )
+    return fig, elapsed_ms
 
 
 def build_benchmark_bar_chart(summary: dict):
-    fields = list(summary["fno_metrics"].keys())
-    fno_vals = [summary["fno_metrics"][k]["fno_rel_l2_pct"] for k in fields]
-    pod_vals = [summary["fno_metrics"][k]["pod_rel_l2_pct"] for k in fields]
+    """Fair Benchmark Comparison: 2D FNO v4.3 vs. Fair POD(24)+ARD-GPR (and Stratified POD24 if available)."""
+    fm = summary["fno_metrics"]
+    fields = ["xi", "vm_MPa", "x_Li", "Phi_el_mV"]
+    labels = ["Phase-Field ξ\n(Nonlinear Crack)", "Von Mises σ_vM\n(Stress)", "Li Fraction x_Li\n(Smooth)", "Electrolyte Φ_el\n(Smooth)"]
 
-    fig = go.Figure(
-        data=[
-            go.Bar(name="4-Ch 2D FNO v4.3", x=fields, y=fno_vals, marker_color="#2563eb", text=[f"{v:.2f}%" for v in fno_vals], textposition="outside"),
-            go.Bar(name="POD(16) + Matérn GPR", x=fields, y=pod_vals, marker_color="#94a3b8", text=[f"{v:.1f}%" for v in pod_vals], textposition="outside"),
-        ]
+    fno_vals = [fm[k]["fno_rel_l2_pct"] for k in fields]
+    has_fair = "pod_ard24_rel_l2_pct" in fm["xi"]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="4-Ch 2D FNO v4.3 (2.62M params)",
+            x=labels,
+            y=fno_vals,
+            marker_color="#38BDF8",
+            text=[f"{v:.2f}%" for v in fno_vals],
+            textposition="outside",
+        )
     )
-    fig.update_layout(
-        title="Unseen Test Error (20 Trajectories): 2D FNO v4.3 vs. POD+GPR (Lower is Better)",
-        yaxis_title="Relative L2 Error (%)",
+
+    if has_fair:
+        ard_vals = [fm[k]["pod_ard24_rel_l2_pct"] for k in fields]
+        fig.add_trace(
+            go.Bar(
+                name="Fair POD(24) + ARD-GPR (Global)",
+                x=labels,
+                y=ard_vals,
+                marker_color="#F59E0B",
+                text=[f"{v:.2f}%" for v in ard_vals],
+                textposition="outside",
+            )
+        )
+        if "pod_strat24_rel_l2_pct" in fm["xi"]:
+            strat_vals = [fm[k]["pod_strat24_rel_l2_pct"] for k in fields]
+            fig.add_trace(
+                go.Bar(
+                    name="Fair POD(24) + ARD-GPR (Per-Electrolyte)",
+                    x=labels,
+                    y=strat_vals,
+                    marker_color="#A78BFA",
+                    text=[f"{v:.2f}%" for v in strat_vals],
+                    textposition="outside",
+                )
+            )
+        title_txt = "Fair Benchmark: 4-Ch 2D FNO vs. Tuned POD(24)+ARD-GPR (Test Rel-L2 %, Lower is Better)"
+    else:
+        pod_vals = [fm[k]["pod_rel_l2_pct"] for k in fields]
+        fig.add_trace(
+            go.Bar(
+                name="POD(16) + Isotropic GPR Baseline",
+                x=labels,
+                y=pod_vals,
+                marker_color="#F87171",
+                text=[f"{v:.2f}%" for v in pod_vals],
+                textposition="outside",
+            )
+        )
+        title_txt = "4-Ch 2D FNO v4.3 vs. POD(16)+GPR Baseline (Test Rel-L2 %, Lower is Better)"
+
+    _dark_layout(
+        fig,
         barmode="group",
-        height=380,
-        margin=dict(l=50, r=20, t=55, b=40),
+        title=title_txt,
+        yaxis=dict(title="Relative L2 Error (%)", gridcolor=GRID_COL),
+        xaxis=dict(gridcolor=GRID_COL),
+        height=400,
+        margin=dict(l=46, r=24, t=55, b=42),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
     )
     return fig
 
@@ -628,168 +942,238 @@ def build_benchmark_bar_chart(summary: dict):
 def main():
     fno_bundle, don_bundle, summary = load_bundles()
 
-    st.title("🔋 All-Solid-State Battery Chemo-Mechanical Digital Twin (`v4.3`)")
+    # Initialize session state for presets
+    defaults = {"el_choice": "LPSC (Li₆PS₅Cl — Sulfide)", "P_mpa": 15.0, "C_rate": 0.20, "Gc_iface": 1.00, "tau": 1.00}
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+    st.title("🔋 All-Solid-State Battery Electro-Chemo-Mechanical Digital Twin (`v4.3`)")
     st.caption(
-        "Interactive 4-field coupled SciML surrogate (`von Mises σ_vm`, `AT-1 damage ξ`, `Li x_Li`, `Φ_el`) "
-        "trained on 160 `FEniCSx` trajectories grounded in **Taghikhani et al. (2025), *J. Mech. Phys. Solids* 198, 106060**."
+        "Coupled 4-Field Surrogate (`σ_vM`, `ξ`, `x_Li`, `Φ_el`) + `V–Cap–Crack` Ensemble • "
+        "Grounded in Taghikhani et al. (*JMPS* 2025) • Interactive Plotly Dark Edition • Pure-NumPy CPU"
     )
 
     if fno_bundle is None or don_bundle is None:
         st.error(
-            "Model weight bundles (`v4_fno_bundle.pkl` and `v4_deeponet_bundle.pkl`) were not found. "
-            "Place them in the app directory or inside `./models/`."
+            "Model bundles not found! Place `v4_fno_bundle.pkl`, `v4_deeponet_bundle.pkl`, "
+            "and `v4_results_summary.json` in the repository root or `models/`."
         )
         st.stop()
 
     # ── Sidebar Controls ─────────────────────────────────────────────────────
     with st.sidebar:
-        st.header("Operating & Material Parameters")
-        el_label = st.selectbox("Solid Electrolyte", list(ELECTROLYTE_INFO.keys()), index=0)
-        el_meta = ELECTROLYTE_INFO[el_label]
-        el_id = el_meta["id"]
-        el_short = el_meta["short"]
-
-        P_mpa = st.slider("External Stack Pressure P (MPa)", 0.0, 45.0, 20.0, step=0.5)
-        if P_mpa > 40.0:
-            st.warning("Extrapolation regime (P > 40 MPa): outside the 0–40 MPa training hull.")
-
-        C_rate = st.slider("Charging C-Rate (C)", 0.05, 0.50, 0.10, step=0.01)
-        Gc_iface = st.slider("Interfacial Toughness Gc_iface (J/m²)", 0.25, 2.00, 1.00, step=0.05)
-        tau = st.slider("Normalized Charge Progress τ", 0.25, 1.00, 1.00, step=0.05)
+        st.header("⚡ Quick Paper Presets")
+        p_cols = st.columns(2)
+        for idx, (pname, pvals) in enumerate(PAPER_PRESETS.items()):
+            short_lbl = pname.split("(")[0].strip()
+            if p_cols[idx % 2].button(short_lbl, use_container_width=True, help=pname):
+                st.session_state["el_choice"] = pvals["el"]
+                st.session_state["P_mpa"] = pvals["P"]
+                st.session_state["C_rate"] = pvals["C"]
+                st.session_state["Gc_iface"] = pvals["Gc"]
+                st.session_state["tau"] = pvals["tau"]
+                st.rerun()
 
         st.divider()
-        st.header("Visualization & UQ")
-        cmap_theme = st.radio(
-            "Colormap Style",
-            ["COMSOL Style (Taghikhani 2025)", "Perceptually Uniform (Scientific)"],
-            index=0,
-        )
-        show_uq_hover = st.checkbox("Compute Conformal 95% CI in Hover Tooltips (MC-Dropout)", value=False)
-        n_mc = st.slider("MC Passes", 8, 24, 12, step=4) if show_uq_hover else 12
+        st.header("⚙️ Operating & Material Parameters")
+        el_keys = list(ELECTROLYTE_INFO.keys())
+        el_choice = st.selectbox("Solid Electrolyte", el_keys, index=el_keys.index(st.session_state["el_choice"]))
+        st.session_state["el_choice"] = el_choice
+        el_meta = ELECTROLYTE_INFO[el_choice]
+        el_id, el_short = el_meta["id"], el_meta["short"]
+
+        P_mpa = st.slider("External Stack Pressure P (MPa)", 0.0, 45.0, float(st.session_state["P_mpa"]), 0.5)
+        C_rate = st.slider("Charging C-rate (C)", 0.05, 0.50, float(st.session_state["C_rate"]), 0.01)
+        Gc_iface = st.slider("Interfacial Toughness Gc,iface (J/m²)", 0.25, 2.00, float(st.session_state["Gc_iface"]), 0.05)
+        tau = st.slider("Normalized Charge Progress τ", 0.10, 1.00, float(st.session_state["tau"]), 0.05)
+        st.session_state.update({"P_mpa": P_mpa, "C_rate": C_rate, "Gc_iface": Gc_iface, "tau": tau})
 
         st.divider()
-        st.markdown(
-            f"**Selected Electrolyte ({el_short})**\n"
-            f"- Young's Modulus: `{el_meta['E']}`\n"
-            f"- Poisson's Ratio: `{el_meta['nu']}`\n"
-            f"- Bulk Toughness: `{el_meta['Gc']}`\n"
-            f"- Ionic Conductivity: `{el_meta['K_el']}`"
-        )
+        st.subheader("🎨 Display & Uncertainty")
+        theme = st.radio("Colorscale Theme", ["COMSOL Rainbow", "Publication"], index=0, horizontal=True)
+        compute_uq = st.checkbox("Compute 2D FNO ±95% CI (16 MC passes)", value=False)
+        show_linecut = st.checkbox("Show 1D COMSOL Line-Cut Profiler", value=True)
+        linecut_y = st.slider("Line-Cut Position y₀ (μm)", 2.0, 38.0, 20.0, 1.0) if show_linecut else None
 
-    # ── Run Pure-NumPy Inference ─────────────────────────────────────────────
+        st.divider()
+        st.markdown(f"**{el_short} Properties (Table 1)**")
+        st.caption(f"E = {el_meta['E']} | ν = {el_meta['nu']} | Gc = {el_meta['Gc']} | κ = {el_meta['K_el']}")
+
+    # ── Live Surrogate Inference ─────────────────────────────────────────────
     t0 = time.perf_counter()
-    mu_4f, ci_4f = predict_fno_4field(
-        fno_bundle, P_mpa, C_rate, el_id, Gc_iface, tau, n_mc=n_mc, compute_uq=show_uq_hover
-    )
-    (mu_sc, ci_sc), taus_sc = predict_deeponet_curves(don_bundle, P_mpa, C_rate, el_id, Gc_iface, n_pts=40)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    mu_4, ci_4 = predict_fno_4field(fno_bundle, P_mpa, C_rate, el_id, Gc_iface, tau, n_mc=16, compute_uq=compute_uq)
+    fno_ms = (time.perf_counter() - t0) * 1000.0
 
-    V_now = float(np.interp(tau, taus_sc, mu_sc[:, 0]))
-    V_ci_now = float(np.interp(tau, taus_sc, ci_sc[:, 0]))
-    cr_now = float(np.interp(tau, taus_sc, mu_sc[:, 1]))
-    cr_ci_now = float(np.interp(tau, taus_sc, ci_sc[:, 1]))
-    cap_now = float(np.interp(tau, taus_sc, mu_sc[:, 2]))
-    cap_ci_now = float(np.interp(tau, taus_sc, ci_sc[:, 2]))
+    t1 = time.perf_counter()
+    (mu_c, ci_c), taus = predict_deeponet_curves(don_bundle, P_mpa, C_rate, el_id, Gc_iface, n_pts=40)
+    don_ms = (time.perf_counter() - t1) * 1000.0
 
-    # ── Top KPI Strip ────────────────────────────────────────────────────────
+    sp_diag = compute_spatial_diagnostics(mu_4, fno_bundle["in_nmc_grid"], fno_bundle["sdf_iface_grid"], C_rate)
+    ec_diag = compute_electrochem_diagnostics(mu_c, ci_c, taus)
+
+    # ── Status Badge Strip ───────────────────────────────────────────────────
+    if ec_diag["crack_end"] < 0.5:
+        badge_html = '<span class="status-badge badge-safe">● SAFE MECHANICAL REGIME (Crack &lt; 0.5%)</span>'
+    elif ec_diag["crack_end"] < 2.0:
+        badge_html = '<span class="status-badge badge-warn">▲ MODERATE INTERFACIAL DAMAGE (0.5–2.0%)</span>'
+    else:
+        badge_html = '<span class="status-badge badge-crit">✖ CRITICAL FRACTURE RISK (Crack ≥ 2.0%)</span>'
+
+    if P_mpa > 40.0:
+        badge_html += '<span class="status-badge badge-ood">⚡ NEAR-BOUNDARY EXTRAPOLATION (OOD &gt; 40 MPa)</span>'
+
+    st.markdown(badge_html, unsafe_allow_html=True)
+
+    # ── Executive KPI Strip ──────────────────────────────────────────────────
     k1, k2, k3, k4, k5, k6 = st.columns(6)
-    k1.metric("Cell Voltage", f"{V_now:.3f} V", f"±{V_ci_now*1e3:.1f} mV (95% CI)", delta_color="off")
-    k2.metric("Specific Capacity", f"{cap_now:.1f} mAh/g", f"±{cap_ci_now:.1f} mAh/g", delta_color="off")
-    k3.metric("Damaged Area", f"{cr_now:.2f}%", f"±{cr_ci_now:.2f}%", delta_color="off")
-    k4.metric("Peak von Mises", f"{float(mu_4f[..., 0].max()):.1f} MPa")
-    k5.metric("Peak ΔΦ_el", f"{float(mu_4f[..., 3].max()):.2f} mV")
-    k6.metric("Surrogate Latency", f"{elapsed_ms:.0f} ms", "Pure-NumPy CPU", delta_color="off")
+    k1.metric("End Voltage V", f"{ec_diag['v_end']:.3f} V", f"±{ec_diag['v_ci_end']*1e3:.1f} mV (95% CI)")
+    k2.metric("Specific Capacity", f"{ec_diag['cap_end']:.1f} mAh/g", f"E = {ec_diag['energy_wh_kg']:.0f} Wh/kg")
+    k3.metric("Total Fracture", f"{ec_diag['crack_end']:.2f}%", f"Interface: {sp_diag['iface_debond_pct']:.1f}%")
+    k4.metric("P99 Von Mises", f"{sp_diag['vm_p99']:.0f} MPa", f"SCF = {sp_diag['scf']:.2f}×")
+    k5.metric("Li Spread Δx_Li", f"{sp_diag['xli_delta']:.3f}", f"Mean x_Li = {sp_diag['xli_mean']:.3f}")
+    k6.metric("Ohmic Drop ΔΦ_el", f"{sp_diag['phi_drop_mV']:.2f} mV", f"FNO {fno_ms:.0f} ms | DON {don_ms:.1f} ms")
 
-    # ── Interactive Tabs ─────────────────────────────────────────────────────
-    tab1, tab2, tab3, tab4 = st.tabs(
+    # ── 5 Clean Engineering Tabs ─────────────────────────────────────────────
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
         [
-            "🔬 Interactive 4-Field Microstructure",
-            "📈 Interactive Voltage & Fracture Curves",
-            "🗺️ Interactive Design-Space Map",
-            "📊 v4.3 Benchmarks & Limits",
+            "🗺️ 4-Field & 3D Explorer",
+            "📈 Electrochemistry & Energy",
+            "🎯 Inverse Design & Optimizer",
+            "📊 Fair Benchmarks & UQ",
+            "📐 Physics & Honest Limits",
         ]
     )
 
     with tab1:
-        view_mode = st.radio("View Mode", ["2D Interactive 4-Field Grid", "3D Rotatable Surface Explorer"], horizontal=True)
-        title_sfx = f"{el_short} | P={P_mpa:.1f} MPa | {C_rate:.2f}C | Gc={Gc_iface:.2f} J/m² | τ={tau:.2f}"
-        if view_mode == "2D Interactive 4-Field Grid":
-            fig_4f = build_interactive_4field_figure(
-                mu_4f, fno_bundle["particles"], cmap_theme, ci95=ci_4f, title_suffix=title_sfx
+        fig_4 = build_interactive_4field_figure(
+            mu_4,
+            fno_bundle["particles"],
+            theme=theme,
+            ci95=ci_4,
+            hotspot_xy=(sp_diag["x_star_um"], sp_diag["y_star_um"]),
+            linecut_y_um=linecut_y,
+        )
+        st.plotly_chart(fig_4, use_container_width=True)
+
+        d1, d2, d3, d4 = st.columns(4)
+        d1.metric("Peak Stress Hotspot (x*, y*)", f"({sp_diag['x_star_um']:.1f}, {sp_diag['y_star_um']:.1f}) μm", f"Max = {sp_diag['vm_max']:.0f} MPa")
+        d2.metric("Interface Debonding (|sdf|≤1.6μm)", f"{sp_diag['iface_debond_pct']:.2f}%", "NMC811 / SE boundary")
+        d3.metric("Bulk SE Cracking", f"{sp_diag['bulk_se_crack_pct']:.2f}%", "Matrix outside interface")
+        d4.metric("Eff. Electrolyte Resistance", f"{sp_diag['r_eff_ohm_cm2']:.2f} Ω·cm²", f"ΔΦ_el / j_app @ {C_rate:.2f}C")
+
+        if show_linecut and linecut_y is not None:
+            st.markdown(f"#### 📏 1D COMSOL Line-Cut Profiler (`y = {linecut_y:.1f} μm`, shaded = NMC811 particles)")
+            st.plotly_chart(build_interactive_linecut(mu_4, linecut_y, fno_bundle["in_nmc_grid"]), use_container_width=True)
+
+        with st.expander("🧊 Interactive 3D Surface Explorer (Drag to Rotate 360°)", expanded=False):
+            f3d_idx = st.selectbox(
+                "Select Field for 3D Surface",
+                [0, 1, 2, 3],
+                format_func=lambda i: ["Von Mises Stress (MPa)", "Phase-Field Fracture ξ", "Li Fraction x_Li", "Electrolyte Potential Φ_el (mV)"][i],
             )
-            st.plotly_chart(fig_4f, use_container_width=True)
-        else:
-            f_names = ["von Mises Stress (MPa)", "AT-1 Damage ξ (-)", "Li Intercalation x_Li (-)", "Electrolyte Potential Φ_el (mV)"]
-            f_sel = st.selectbox("Select Field for 3D Interactive Surface", f_names, index=1)
-            fig_3d = build_interactive_3d_surface(mu_4f, f_names.index(f_sel), cmap_theme)
-            st.plotly_chart(fig_3d, use_container_width=True)
+            st.plotly_chart(build_interactive_3d_surface(mu_4, f3d_idx, theme), use_container_width=True)
 
     with tab2:
-        c_opt1, c_opt2 = st.columns(2)
-        compare_el = c_opt1.checkbox("Overlay LPSC vs. LLZO Comparison (Taghikhani Fig. 11)", value=True)
-        sweep_gc = c_opt2.checkbox("Overlay Coating Toughness Sweep (Taghikhani Fig. 12)", value=False)
-        fig_vc, _, _ = build_interactive_charge_curves(
-            don_bundle, P_mpa, C_rate, el_id, el_short, Gc_iface, compare_el=compare_el, sweep_gc=sweep_gc
+        c_opt1, c_opt2, c_opt3 = st.columns([1, 1, 1])
+        compare_el = c_opt1.checkbox("Compare LPSC vs. LLZO", value=True)
+        sweep_gc = c_opt2.checkbox("Overlay Toughness Sweep (Gc = 0.35 & 1.75)", value=False)
+        c_opt3.download_button(
+            "⬇️ Download Charge Curve CSV",
+            data=ec_diag["csv_text"],
+            file_name=f"assb_v43_{el_short}_P{P_mpa:.0f}_C{C_rate:.2f}_Gc{Gc_iface:.2f}.csv",
+            mime="text/csv",
+            use_container_width=True,
         )
-        st.plotly_chart(fig_vc, use_container_width=True)
+
+        fig_c, _, _, _ = build_interactive_charge_curves(
+            don_bundle, P_mpa, C_rate, el_id, el_short, Gc_iface, compare_el, sweep_gc
+        )
+        st.plotly_chart(fig_c, use_container_width=True)
+
+        e1, e2, e3 = st.columns(3)
+        e1.metric("Charging Specific Energy", f"{ec_diag['energy_wh_kg']:.1f} Wh/kg_NMC", "Numerical integral ∫ V dQ")
+        e2.metric("Average Charging Voltage", f"{ec_diag['v_avg']:.3f} V", "E_spec / Q_end")
+        e3.metric("Ensemble Inference Time", f"{don_ms:.2f} ms", "5-member pure-NumPy batch")
 
     with tab3:
-        st.markdown(
-            "Hover anywhere across this **26 × 26 (676-point)** parametric sweep over external stack pressure $P$ and "
-            "interfacial fracture toughness $\\mathscr{G}_{c,\\text{iface}}$ evaluated in milliseconds."
-        )
-        t_hm = time.perf_counter()
-        fig_hm = build_interactive_design_map(don_bundle, C_rate, el_id, el_short, P_mpa, Gc_iface, cmap_theme)
-        st.plotly_chart(fig_hm, use_container_width=True)
-        st.caption(f"676 coupled trajectories evaluated in {(time.perf_counter() - t_hm)*1000:.1f} ms.")
+        st.subheader("🎯 Safe Operating Window Optimizer (LPSC vs. LLZO)")
+        max_crack = st.slider("Maximum Allowable End-of-Charge Fracture (%)", 0.1, 3.0, 0.5, 0.1)
+        opt_res = run_safe_window_optimizer(don_bundle, C_rate, Gc_iface, max_crack)
+
+        oc1, oc2 = st.columns(2)
+        for col_box, ename in ((oc1, "LPSC"), (oc2, "LLZO")):
+            r = opt_res[ename]
+            with col_box:
+                if r["feasible"]:
+                    st.success(
+                        f"**{ename} — Feasible ({r['safe_frac_pct']:.0f}% of 0–40 MPa window safe)**\n\n"
+                        f"- Minimum Safe Pressure **$P_{{\\min}}$**: **`{r['P_min']:.1f} MPa`**\n"
+                        f"- Optimal Pressure **$P^*$** (max capacity): **`{r['P_opt']:.1f} MPa`** → "
+                        f"**`{r['cap_opt']:.1f} mAh/g`**, Crack **`{r['crack_opt']:.2f}%`**, V = `{r['V_opt']:.3f} V`"
+                    )
+                else:
+                    st.warning(
+                        f"**{ename} — No pressure in 0–40 MPa achieves Crack ≤ {max_crack:.1f}%**\n\n"
+                        f"- Lowest fracture occurs at **`{r['P_opt']:.1f} MPa`** "
+                        f"(Crack **`{r['crack_opt']:.2f}%`**, Capacity **`{r['cap_opt']:.1f} mAh/g`**). "
+                        f"Increase $G_{{c,\\text{{iface}}}}$ or lower C-rate."
+                    )
+
+        fig_map, map_ms = build_interactive_design_map(don_bundle, C_rate, el_id, el_short, P_mpa, Gc_iface, theme)
+        st.plotly_chart(fig_map, use_container_width=True)
+        st.caption(f"676 coupled `(P, Gc)` operating points evaluated live in **{map_ms:.1f} ms** on CPU.")
 
     with tab4:
-        st.subheader("Unseen Test Benchmarks — `v4.3` (120 Train / 20 Cal / 20 Test Sobol 4D Split)")
         if summary:
             st.plotly_chart(build_benchmark_bar_chart(summary), use_container_width=True)
+            fm = summary["fno_metrics"]
+            if "pod_ard24_rel_l2_pct" in fm["xi"]:
+                st.info(
+                    "**Honest Benchmark Takeaway (`120 train / 20 cal / 20 test`, `17 In-Dist + 3 OOD 45 MPa`)**:\n"
+                    "- On **nonlinear localized phase-field fracture (`ξ`)**, `2D FNO` clearly beats even the tuned "
+                    f"`POD(24)+ARD-GPR` (`{fm['xi']['fno_rel_l2_pct']:.2f}%` vs `{fm['xi']['pod_ard24_rel_l2_pct']:.2f}%` global / "
+                    f"`{fm['xi']['pod_strat24_rel_l2_pct']:.2f}%` stratified, and **2× better at OOD 45 MPa**: "
+                    f"`{fm['xi']['fno_ood45_rel_l2_pct']:.2f}%` vs `{fm['xi']['pod_strat24_ood45_pct']:.2f}%`).\n"
+                    "- On **smooth elliptic/diffusive fields (`x_Li`, `Φ_el`)** over this fixed 12-particle geometry, "
+                    f"24 linear POD modes capture `99.99%–100%` of variance, so `POD(24)+ARD-GPR` achieves lower error "
+                    f"(`{fm['x_Li']['pod_ard24_rel_l2_pct']:.2f}%` and `{fm['Phi_el_mV']['pod_ard24_rel_l2_pct']:.2f}%`). "
+                    "Both models are practically tied on Von Mises stress (`5.36%` vs `5.57%`)."
+                )
 
-            st.markdown("**1. Spatial 4-Channel `2D FNO` vs. `POD (16 modes) + Matérn GPR` (20 Unseen Test Trajectories = 614,400 Pixels/Field)**")
-            fno_rows = [
+            dm = summary["deeponet_metrics"]
+            st.markdown("#### 5-Member Parametric DeepONet Ensemble (`v4.3` Test Metrics & Pointwise Conformal UQ)")
+            rows = [
                 {
-                    "Field": ch,
-                    "2D FNO Rel-L2 (%)": m["fno_rel_l2_pct"],
-                    "2D FNO R²": m["fno_r2"],
-                    "In-Dist (17) Rel-L2 (%)": m["fno_in_dist_rel_l2_pct"],
-                    "OOD 45 MPa (3) Rel-L2 (%)": m["fno_ood45_rel_l2_pct"],
-                    "POD+GPR Rel-L2 (%)": m["pod_rel_l2_pct"],
-                    "Conformal Cov95 (%)": m["conformal_cov95_pct"],
-                    "MPIW (95% Width)": m["mpiw"],
+                    "Output": name,
+                    "MAE (All)": f"{m['mae']:.4f}",
+                    "R²": f"{m['r2']:.4f}",
+                    "In-Dist MAE": f"{m['in_dist_mae']:.4f}",
+                    "OOD 45 MPa MAE (n=3)": f"{m['ood45_mae']:.4f}",
+                    "Conformal Cov95": f"{m['conformal_cov95_pct']:.1f}%",
+                    "MPIW (95% Width)": f"{m['mpiw']:.4f}",
+                    "q95 Scale": f"{m['q95']:.3f}",
                 }
-                for ch, m in summary["fno_metrics"].items()
+                for name, m in dm.items()
             ]
-            st.dataframe(fno_rows, use_container_width=True, hide_index=True)
+            st.dataframe(rows, use_container_width=True, hide_index=True)
 
-            st.markdown("**2. 5-Member `ScalarDeepONet` Ensemble (20 Unseen Test Trajectories = 800 Curve Points)**")
-            don_rows = [
-                {
-                    "Quantity": sc,
-                    "Overall MAE": m["mae"],
-                    "Overall R²": m["r2"],
-                    "In-Dist (17) MAE": m["in_dist_mae"],
-                    "OOD 45 MPa (3) MAE": m["ood45_mae"],
-                    "Conformal Cov95 (%)": m["conformal_cov95_pct"],
-                    "MPIW (95% Width)": m["mpiw"],
-                    "Conformal q95": m["q95"],
-                }
-                for sc, m in summary["deeponet_metrics"].items()
-            ]
-            st.dataframe(don_rows, use_container_width=True, hide_index=True)
+    with tab5:
+        st.markdown(
+            """
+            ### Coupled Electro-Chemo-Mechanical Governing Equations (Taghikhani et al., *JMPS* 2025)
+            1. **Mechanical Equilibrium (`Sec. 2.6.2`)**: $\\nabla \\cdot \\boldsymbol{\\sigma} = \\mathbf{0}$ under 2D plane strain ($\\varepsilon^{\\text{ch}}_{zz}=0$) with Amor volumetric–deviatoric energy split and degradation $g(\\xi)=(1-\\xi)^2+k_{\\text{res}}$.
+            2. **AT1 Phase-Field Fracture (`Eq. 37`)**: Irreversible crack evolution driven by tension/shear history field $\\mathcal{H}=\\max(\\mathcal{H},\\psi^+)$ with $\\frac{15}{8\\sqrt{2}}$ calibration factor.
+            3. **Stress-Assisted Li Diffusion**: Concentration-dependent $D(x_{\\text{Li}})$ (`Fig. A.1`) coupled with hydrostatic stress drift $(1-x_{\\text{Li}})\\frac{\\beta_{\\text{iso}}}{RT}\\nabla\\sigma_h$ and crack-degraded diffusivity.
+            4. **Electrolyte Potential & Butler–Volmer Kinetics**: $\\nabla\\cdot(g(\\xi)K_{\\text{el},0}\\nabla\\Phi_{\\text{el}})=0$ with nonlinear Butler–Volmer flux $\\eta = \\Phi_{\\text{ed}} - \\Phi_{\\text{el}} - E_{\\text{eq}}(x_{\\text{Li}}) - \\frac{\\beta_{\\text{iso}}\\sigma_h}{F}$.
 
-        st.subheader("Transparent Scope & Modeling Assumptions")
-        st.info(
-            "- **Governing Physics:** Implements Taghikhani et al. (2025) Eqs. (5)–(40), Table 1, Fig. A.1, and Sec. 2.6.2 "
-            "(2D plane strain with $\\varepsilon^{\\text{ch}}_{zz} = 0$, AT-1 phase-field fracture with Eq. 37 correction, "
-            "stress-assisted Li diffusion, electrolyte potential $\\Phi_{\\text{el}}$, and stress-coupled Butler–Volmer kinetics).\n"
-            "- **Microstructure Generalization:** Trained on a fixed 12-particle polydisperse conformal microstructure (`9,701` FEM cells); "
-            "generalizes across operating & material parameters $(P, C, \\mathscr{G}_{c,\\text{iface}}, \\text{electrolyte}, \\tau)$, not arbitrary new SEM geometries.\n"
-            "- **Phase-Field Length Scale:** Uses numerical width $\\ell_0^{\\text{num}} = 1.0\\,\\mu\\text{m}$ (vs. $0.1\\,\\mu\\text{m}$ in COMSOL 3.5M-DOF reference) for Colab tractability.\n"
-            "- **First-Charge Scope:** Captures first-cycle charging where Taghikhani et al. (Sec. 3.6, Fig. 13) show primary fracture occurs; cyclic fatigue degradation is not modeled.\n"
-            "- **UQ Calibration:** Split Conformal Prediction (`N_cal = 20`) corrects raw 5-member ensemble under-dispersion (`q95 = 3.74–6.03`), achieving tight practical intervals (`±24.5 mV` on cell voltage)."
+            ### Transparent Scientific & Modeling Limitations
+            - **Fixed Idealized Microstructure**: 12 polydisperse circular NMC811 particles (`9,701` cells, no 15% SEM porosity). The surrogates generalize across `(P, C, Gc, electrolyte, τ)`, **not** to new unseen microstructures.
+            - **Numerical Phase-Field Width**: $\\ell_0^{\\text{num}} = 1.0\\,\\mu\\text{m}$ (vs. $0.1\\,\\mu\\text{m}$ in the 3.5M-DOF COMSOL reference).
+            - **Staggered Coupling & Uniform $\\Phi_{\\text{ed}}$**: Sequential electrochemistry/diffusion (`4` implicit iterations) + mechanics/fracture (`2` iterations) with spatially uniform electrode potential solved via bisection.
+            - **Conformal UQ & OOD Scope**: `Cov95` represents pointwise marginal coverage calibrated on `N_cal = 20` trajectories; `OOD 45 MPa` (`n = 3`) tests near-boundary extrapolation (`+12.5%` beyond `40 MPa`).
+            - **First-Charge Only**: Galvanostatic charge to `4.20 V` cutoff without cyclic fatigue (consistent with Taghikhani Sec. 3.6).
+            """
         )
 
 
