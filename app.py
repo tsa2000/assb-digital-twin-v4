@@ -296,7 +296,7 @@ def compute_spatial_diagnostics(
     scf = vm_p99 / max(vm_mean, 1e-6)
 
     ix_max, iy_max = np.unravel_index(int(np.argmax(vm)), vm.shape)
-    x_star_um = float(ix_max / max(NX - 1, 1) * 40.0)
+    x_star_um = float(-10.0 + ix_max / max(NX - 1, 1) * 50.0)
     y_star_um = float(iy_max / max(NY - 1, 1) * 40.0)
 
     iface_debond_pct = float(np.mean(xi[iface_mask] > 0.5) * 100.0) if np.any(iface_mask) else 0.0
@@ -480,7 +480,7 @@ def build_interactive_4field_figure(
     linecut_y_um: float | None = None,
 ):
     NX, NY = mu.shape[0], mu.shape[1]
-    x_um = np.linspace(0.0, 40.0, NX)
+    x_um = np.linspace(-10.0, 40.0, NX)
     y_um = np.linspace(0.0, 40.0, NY)
 
     if theme == "COMSOL Rainbow":
@@ -518,15 +518,15 @@ def build_interactive_4field_figure(
         rows=2,
         cols=2,
         subplot_titles=titles,
-        horizontal_spacing=0.11,
-        vertical_spacing=0.13,
+        horizontal_spacing=0.14,
+        vertical_spacing=0.14,
     )
 
     cb_pos = [
-        dict(x=0.455, y=0.77, len=0.40),
-        dict(x=1.015, y=0.77, len=0.40),
-        dict(x=0.455, y=0.21, len=0.40),
-        dict(x=1.015, y=0.21, len=0.40),
+        dict(x=0.440, y=0.785, len=0.39),
+        dict(x=1.012, y=0.785, len=0.39),
+        dict(x=0.440, y=0.205, len=0.39),
+        dict(x=1.012, y=0.205, len=0.39),
     ]
 
     for c in range(4):
@@ -569,11 +569,23 @@ def build_interactive_4field_figure(
             col=col,
         )
         fig.add_trace(_particle_outline_traces(particles, color=edge_cols[c]), row=r, col=col)
+        fig.add_trace(
+            go.Scatter(
+                x=[0.0, 0.0],
+                y=[0.0, 40.0],
+                mode="lines",
+                line=dict(color="rgba(156,163,175,0.45)", width=1.1, dash="dot"),
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            row=r,
+            col=col,
+        )
 
         if linecut_y_um is not None:
             fig.add_trace(
                 go.Scatter(
-                    x=[0.0, 40.0],
+                    x=[-10.0, 40.0],
                     y=[linecut_y_um, linecut_y_um],
                     mode="lines",
                     line=dict(color="rgba(56,189,248,0.85)", width=1.4, dash="dash"),
@@ -599,7 +611,7 @@ def build_interactive_4field_figure(
                 col=col,
             )
 
-        fig.update_xaxes(title_text="x (μm)" if r == 2 else "", range=[0, 40], gridcolor=GRID_COL, row=r, col=col)
+        fig.update_xaxes(title_text="x (μm)" if r == 2 else "", range=[-10, 40], gridcolor=GRID_COL, row=r, col=col)
         fig.update_yaxes(
             title_text="y (μm)" if col == 1 else "",
             range=[0, 40],
@@ -610,14 +622,14 @@ def build_interactive_4field_figure(
             col=col,
         )
 
-    _dark_layout(fig, height=740, margin=dict(l=46, r=52, t=42, b=42))
+    _dark_layout(fig, height=780, margin=dict(l=52, r=58, t=48, b=46))
     return fig
 
 
 def build_interactive_linecut(mu: np.ndarray, y_um_sel: float, in_nmc_grid: np.ndarray):
     """Interactive 1D COMSOL Line-Cut Profiler at y = y_um_sel across x in [0, 40 um]."""
     NX, NY = mu.shape[0], mu.shape[1]
-    x_um = np.linspace(0.0, 40.0, NX)
+    x_um = np.linspace(-10.0, 40.0, NX)
     iy = int(np.clip(round(y_um_sel / 40.0 * (NY - 1)), 0, NY - 1))
     nmc_1d = in_nmc_grid[:, iy] > 0.5
 
@@ -662,16 +674,16 @@ def build_interactive_linecut(mu: np.ndarray, y_um_sel: float, in_nmc_grid: np.n
             row=r,
             col=col,
         )
-        fig.update_xaxes(title_text="x (μm)" if r == 2 else "", range=[0, 40], gridcolor=GRID_COL, row=r, col=col)
+        fig.update_xaxes(title_text="x (μm)" if r == 2 else "", range=[-10, 40], gridcolor=GRID_COL, row=r, col=col)
         fig.update_yaxes(gridcolor=GRID_COL, row=r, col=col)
 
     _dark_layout(fig, height=460, margin=dict(l=46, r=24, t=42, b=36))
     return fig
 
 
-def build_interactive_3d_surface(mu: np.ndarray, field_idx: int, theme: str):
+def build_interactive_3d_surface(mu: np.ndarray, field_idx: int, theme: str, camera_view: str = "Isometric"):
     NX, NY = mu.shape[0], mu.shape[1]
-    x_um = np.linspace(0.0, 40.0, NX)
+    x_um = np.linspace(-10.0, 40.0, NX)
     y_um = np.linspace(0.0, 40.0, NY)
     names = ["Von Mises Stress (MPa)", "Phase-Field Fracture ξ", "Li Fraction x_Li", "Electrolyte Potential Φ_el (mV)"]
     cscales = (
@@ -699,10 +711,16 @@ def build_interactive_3d_surface(mu: np.ndarray, field_idx: int, theme: str):
             xaxis=dict(title="x (μm)", backgroundcolor=CARD_BG, gridcolor=GRID_COL),
             yaxis=dict(title="y (μm)", backgroundcolor=CARD_BG, gridcolor=GRID_COL),
             zaxis=dict(title=names[field_idx], backgroundcolor=CARD_BG, gridcolor=GRID_COL),
-            camera=dict(eye=dict(x=1.45, y=-1.55, z=1.1)),
+            camera=dict(
+                eye=(
+                    dict(x=1.55, y=-1.60, z=1.15) if camera_view == "Isometric"
+                    else dict(x=0.0, y=-0.01, z=2.35) if camera_view == "Top-Down"
+                    else dict(x=0.0, y=-2.35, z=0.45)
+                )
+            ),
         ),
-        height=540,
-        margin=dict(l=0, r=0, t=45, b=0),
+        height=620,
+        margin=dict(l=0, r=0, t=48, b=0),
     )
     return fig
 
@@ -1034,10 +1052,11 @@ def main():
     k5.metric("Li Spread Δx_Li", f"{sp_diag['xli_delta']:.3f}", f"Mean x_Li = {sp_diag['xli_mean']:.3f}")
     k6.metric("Ohmic Drop ΔΦ_el", f"{sp_diag['phi_drop_mV']:.2f} mV", f"FNO {fno_ms:.0f} ms | DON {don_ms:.1f} ms")
 
-    # ── 5 Clean Engineering Tabs ─────────────────────────────────────────────
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    # ── 6 Clean Engineering Tabs (Dedicated 3D Explorer Tab) ─────────────────
+    tab1, tab_3d, tab2, tab3, tab4, tab5 = st.tabs(
         [
-            "🗺️ 4-Field & 3D Explorer",
+            "🗺️ 4-Field 2D Maps",
+            "🧊 3D Surface Explorer",
             "📈 Electrochemistry & Energy",
             "🎯 Inverse Design & Optimizer",
             "📊 Fair Benchmarks & UQ",
@@ -1066,13 +1085,17 @@ def main():
             st.markdown(f"#### 📏 1D COMSOL Line-Cut Profiler (`y = {linecut_y:.1f} μm`, shaded = NMC811 particles)")
             st.plotly_chart(build_interactive_linecut(mu_4, linecut_y, fno_bundle["in_nmc_grid"]), use_container_width=True)
 
-        with st.expander("🧊 Interactive 3D Surface Explorer (Drag to Rotate 360°)", expanded=False):
-            f3d_idx = st.selectbox(
-                "Select Field for 3D Surface",
-                [0, 1, 2, 3],
-                format_func=lambda i: ["Von Mises Stress (MPa)", "Phase-Field Fracture ξ", "Li Fraction x_Li", "Electrolyte Potential Φ_el (mV)"][i],
-            )
-            st.plotly_chart(build_interactive_3d_surface(mu_4, f3d_idx, theme), use_container_width=True)
+    with tab_3d:
+        st.caption("Drag to rotate 360°, scroll to zoom, and double-click to reset view. Domain spans x ∈ [-10, 40] μm (Separator + 12-Particle Cathode).")
+        c3d_1, c3d_2 = st.columns([2, 1])
+        f3d_idx = c3d_1.radio(
+            "Select Physical Field",
+            [0, 1, 2, 3],
+            format_func=lambda i: ["Von Mises Stress σ_vM (MPa)", "Phase-Field Fracture ξ", "Li Fraction x_Li", "Electrolyte Potential Φ_el (mV)"][i],
+            horizontal=True,
+        )
+        cam_view = c3d_2.radio("Camera Angle", ["Isometric", "Top-Down", "Side Profile"], horizontal=True)
+        st.plotly_chart(build_interactive_3d_surface(mu_4, f3d_idx, theme, camera_view=cam_view), use_container_width=True)
 
     with tab2:
         c_opt1, c_opt2, c_opt3 = st.columns([1, 1, 1])
