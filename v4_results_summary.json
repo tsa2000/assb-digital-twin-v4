@@ -1,0 +1,123 @@
+{
+  "version": "v4.3",
+  "doe": "160 trajectories (90 original + 70 Sobol 4D) with deterministic 120/20/20 split",
+  "n_trajectories": 160,
+  "split": {
+    "train": 120,
+    "cal": 20,
+    "test": 20,
+    "test_in_dist": 17,
+    "test_ood45": 3
+  },
+  "grid_shape": [
+    96,
+    80
+  ],
+  "fno_params": 2619684,
+  "deeponet_params_per_member": 21333,
+  "deeponet_ensemble_size": 5,
+  "fno_metrics": {
+    "vm_MPa": {
+      "fno_rel_l2_pct": 5.36,
+      "fno_r2": 0.9938,
+      "fno_in_dist_rel_l2_pct": 5.23,
+      "fno_ood45_rel_l2_pct": 5.85,
+      "raw_cov95_pct": 96.0,
+      "conformal_cov95_pct": 98.4,
+      "q95": 2.697,
+      "mpiw": 31.4841,
+      "pod_ard24_rel_l2_pct": 4.9,
+      "pod_ard24_r2": 0.9948,
+      "pod_strat24_rel_l2_pct": 4.25,
+      "pod_strat24_r2": 0.9961,
+      "pod_strat24_ood45_pct": 4.62,
+      "pod24_energy_pct": 99.66
+    },
+    "xi": {
+      "fno_rel_l2_pct": 8.08,
+      "fno_r2": 0.9917,
+      "fno_in_dist_rel_l2_pct": 8.25,
+      "fno_ood45_rel_l2_pct": 7.42,
+      "raw_cov95_pct": 96.7,
+      "conformal_cov95_pct": 97.8,
+      "q95": 2.235,
+      "mpiw": 0.0216,
+      "pod_ard24_rel_l2_pct": 10.83,
+      "pod_ard24_r2": 0.9852,
+      "pod_strat24_rel_l2_pct": 9.63,
+      "pod_strat24_r2": 0.9883,
+      "pod_strat24_ood45_pct": 9.22,
+      "pod24_energy_pct": 99.75
+    },
+    "x_Li": {
+      "fno_rel_l2_pct": 0.99,
+      "fno_r2": 0.9976,
+      "fno_in_dist_rel_l2_pct": 0.94,
+      "fno_ood45_rel_l2_pct": 1.21,
+      "raw_cov95_pct": 99.1,
+      "conformal_cov95_pct": 95.6,
+      "q95": 1.215,
+      "mpiw": 0.0256,
+      "pod_ard24_rel_l2_pct": 0.39,
+      "pod_ard24_r2": 0.9996,
+      "pod_strat24_rel_l2_pct": 0.35,
+      "pod_strat24_r2": 0.9997,
+      "pod_strat24_ood45_pct": 0.24,
+      "pod24_energy_pct": 99.99
+    },
+    "Phi_el_mV": {
+      "fno_rel_l2_pct": 2.22,
+      "fno_r2": 0.9991,
+      "fno_in_dist_rel_l2_pct": 2.11,
+      "fno_ood45_rel_l2_pct": 4.72,
+      "raw_cov95_pct": 99.5,
+      "conformal_cov95_pct": 95.3,
+      "q95": 1.144,
+      "mpiw": 0.4451,
+      "pod_ard24_rel_l2_pct": 0.36,
+      "pod_ard24_r2": 1.0,
+      "pod_strat24_rel_l2_pct": 0.43,
+      "pod_strat24_r2": 1.0,
+      "pod_strat24_ood45_pct": 0.44,
+      "pod24_energy_pct": 100.0
+    }
+  },
+  "deeponet_metrics": {
+    "V_cell_V": {
+      "mae": 0.0067,
+      "r2": 0.9944,
+      "in_dist_mae": 0.0064,
+      "in_dist_r2": 0.9954,
+      "in_dist_cov95_pct": 100.0,
+      "ood45_mae": 0.008,
+      "ood45_r2": 0.9878,
+      "conformal_cov95_pct": 99.8,
+      "q95": 6.033,
+      "mpiw": 0.0489
+    },
+    "crack_pct": {
+      "mae": 0.1176,
+      "r2": 0.9581,
+      "in_dist_mae": 0.1161,
+      "in_dist_r2": 0.9394,
+      "in_dist_cov95_pct": 99.0,
+      "ood45_mae": 0.126,
+      "ood45_r2": 0.9927,
+      "conformal_cov95_pct": 99.1,
+      "q95": 4.735,
+      "mpiw": 0.8543
+    },
+    "cap_mAhg": {
+      "mae": 1.2257,
+      "r2": 0.9984,
+      "in_dist_mae": 1.154,
+      "in_dist_r2": 0.9988,
+      "in_dist_cov95_pct": 99.0,
+      "ood45_mae": 1.6322,
+      "ood45_r2": 0.9963,
+      "conformal_cov95_pct": 96.9,
+      "q95": 3.744,
+      "mpiw": 5.5621
+    }
+  }
+}
