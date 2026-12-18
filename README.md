@@ -1,9 +1,6 @@
 # ASSB Electro-Chemo-Mechanical Digital Twin (`v4.3`)
 
-[[https://img.shields.io/badge/Live_Demo-Streamlit_App-154C79?style=flat-square]](https://digitalassb-v4.streamlit.app/)
-[[https://img.shields.io/badge/Technical_Report-PDF-B43E2B?style=flat-square]](docs/ASSB_v4_3_Technical_Report.pdf)
-[[https://img.shields.io/badge/Reference-JMPS_2025-4B5563?style=flat-square]](https://doi.org/10.1016/j.jmps.2025.106060)
-[[https://img.shields.io/badge/License-Apache_2.0-2E7D32?style=flat-square]](LICENSE)
+**[Live Digital Twin](https://digitalassb-v4.streamlit.app/)** · **[Technical Report (PDF)](docs/ASSB_v4_3_Technical_Report.pdf)** · **[Reference Paper (JMPS 2025)](https://doi.org/10.1016/j.jmps.2025.106060)** · **[Apache-2.0 License](LICENSE)**
 
 Open-source 4-field **electro-chemo-mechanical** Scientific Machine Learning (SciML) surrogate digital twin for All-Solid-State Battery (ASSB) composite cathodes (`NMC811 / Li6PS5Cl` and `NMC811 / LLZO`), adapted from **Taghikhani, Huber, Weddle, Asle Zaeem, Berger, and Kee (2025)**, *Journal of the Mechanics and Physics of Solids* **198**, 106060.
 
